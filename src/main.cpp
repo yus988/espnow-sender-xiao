@@ -1,30 +1,22 @@
+#include <Arduino.h>
+#include <U8g2lib.h>
 #include <Wire.h>
-#include <Adafruit_GFX.h>
-#include <Adafruit_SSD1306.h>
 
-#define SCREEN_WIDTH 128
-#define SCREEN_HEIGHT 64
-#define OLED_RESET    -1
-// XIAO拡張ボードではデフォルトのI2Cピンを使用
-// I2C_SDAとI2C_SCLはコメントアウト（デフォルトピンを使用）
-// #define I2C_SDA       4  // GPIO4 (SDA) - デフォルトピンを使用する場合は不要
-// #define I2C_SCL       5  // GPIO5 (SCL) - デフォルトピンを使用する場合は不要
 #define BUTTON_0_PIN  1  // GPIO1 (ボタン0)
 
-Adafruit_SSD1306 display(SCREEN_WIDTH, SCREEN_HEIGHT, &Wire, OLED_RESET);
+// U8g2オブジェクトの作成（SSD1306 128x64, I2C, リセットピンなし）
+U8G2_SSD1306_128X64_NONAME_F_HW_I2C u8g2(U8G2_R0, /* reset=*/ U8X8_PIN_NONE);
 
 bool displayInitialized = false;
-uint8_t displayAddress = 0;
 
-// I2Cスキャン関数（ディスプレイオブジェクトを破壊しない）
+// I2Cスキャン関数
 void scanI2C() {
   Serial.println("\n=== I2C Scanner ===");
-  Serial.println("Scanning I2C bus (without reinitializing Wire)...");
+  Serial.println("Scanning I2C bus...");
   
   byte error, address;
   int nDevices = 0;
 
-  // 既存のWireオブジェクトを使用してスキャン
   for (address = 1; address < 127; address++) {
     Wire.beginTransmission(address);
     error = Wire.endTransmission();
@@ -40,8 +32,6 @@ void scanI2C() {
   
   if (nDevices == 0) {
     Serial.println("No I2C devices found!");
-    Serial.println("(Note: Display is initialized at 0x3C but may not respond to scan)");
-    Serial.println("This is normal - display.begin() uses different communication method.");
   } else {
     Serial.print("Found ");
     Serial.print(nDevices);
@@ -52,59 +42,34 @@ void scanI2C() {
 
 void setup() {
   Serial.begin(115200);
-  delay(500); // シリアルポートの初期化待機
+  delay(500);
   
-  // 最小限の起動メッセージのみ
   Serial.println("\nApp started. Press button for debug info.");
 
   // ボタンの初期化
   pinMode(BUTTON_0_PIN, INPUT_PULLUP);
 
   // I2Cの初期化（デフォルトピンを使用）
-  Wire.begin(); // 引数なしでデフォルトピンを使用
+  Wire.begin();
   delay(100);
   
   Serial.println("I2C initialized with default pins");
 
-  // SSD1306ディスプレイの初期化（サイレントモード）
-  bool displayFound = false;
+  // U8g2ディスプレイの初期化
+  Serial.println("Initializing U8g2 display...");
+  u8g2.begin();
+  displayInitialized = true;
   
-  // 0x3Cと0x3Dの両方を試す
-  for (uint8_t addr = 0x3C; addr <= 0x3D; addr++) {
-    if (display.begin(SSD1306_SWITCHCAPVCC, addr)) {
-      displayFound = true;
-      displayInitialized = true;
-      displayAddress = addr;
-      break;
-    }
-    delay(50);
-  }
+  Serial.println("Display initialized successfully");
 
-  if (displayFound) {
-    // ディスプレイのテスト表示
-    display.clearDisplay();
-    display.display();
-    delay(100);
-    
-    // 全画面を白にしてテスト（ディスプレイが動作しているか確認）
-    display.fillRect(0, 0, SCREEN_WIDTH, SCREEN_HEIGHT, SSD1306_WHITE);
-    display.display();
-    delay(1000); // 1秒間表示
-    
-    // クリアしてから"hello world"を表示
-    display.clearDisplay();
-    display.setTextSize(2); // 大きな文字サイズ
-    display.setTextColor(SSD1306_WHITE);
-    display.setCursor(0, 20);
-    display.println(F("hello"));
-    display.setCursor(0, 40);
-    display.println(F("world"));
-    display.display();
-    
-    Serial.println("Display test completed - white screen should have appeared for 1 second");
-  } else {
-    Serial.println("Display initialization failed!");
-  }
+  // ディスプレイのテスト表示
+  u8g2.clearBuffer();
+  u8g2.setFont(u8g2_font_ncenB14_tr);
+  u8g2.drawStr(0, 20, "hello");
+  u8g2.drawStr(0, 40, "world");
+  u8g2.sendBuffer();
+  
+  Serial.println("Display: hello world");
 }
 
 void loop() {
@@ -117,10 +82,6 @@ void loop() {
     Serial.println(BUTTON_0_PIN);
     Serial.print("Display initialized: ");
     Serial.println(displayInitialized ? "YES" : "NO");
-    if (displayInitialized) {
-      Serial.print("Display address: 0x");
-      Serial.println(displayAddress, HEX);
-    }
     Serial.print("Uptime: ");
     Serial.print(millis() / 1000);
     Serial.println(" seconds");
@@ -132,14 +93,12 @@ void loop() {
     
     if (displayInitialized) {
       // ディスプレイをクリアして"btn 0 pressed"を表示
-      display.clearDisplay();
-      display.setTextSize(2); // 大きな文字サイズ
-      display.setTextColor(SSD1306_WHITE);
-      display.setCursor(0, 20);
-      display.println(F("btn 0"));
-      display.setCursor(0, 40);
-      display.println(F("pressed"));
-      display.display();
+      u8g2.clearBuffer();
+      u8g2.setFont(u8g2_font_ncenB14_tr);
+      u8g2.drawStr(0, 20, "btn 0");
+      u8g2.drawStr(0, 40, "pressed");
+      u8g2.sendBuffer();
+      Serial.println("Display: btn 0 pressed");
     }
     
     // デバウンス処理
@@ -150,21 +109,20 @@ void loop() {
       delay(10);
     }
     
+    Serial.println("Button released");
+    
     if (displayInitialized) {
       // 元のメッセージに戻す
-      display.clearDisplay();
-      display.setTextSize(2); // 大きな文字サイズ
-      display.setTextColor(SSD1306_WHITE);
-      display.setCursor(0, 20);
-      display.println(F("hello"));
-      display.setCursor(0, 40);
-      display.println(F("world"));
-      display.display();
+      u8g2.clearBuffer();
+      u8g2.setFont(u8g2_font_ncenB14_tr);
+      u8g2.drawStr(0, 20, "hello");
+      u8g2.drawStr(0, 40, "world");
+      u8g2.sendBuffer();
+      Serial.println("Display: hello world");
     }
     
     delay(200); // デバウンス処理
   }
   
-  delay(50); // ループの待機時間
+  delay(50);
 }
-
