@@ -1,6 +1,7 @@
 #include <Arduino.h>
 #include <U8g2lib.h>
 #include <Wire.h>
+#include "espnow_manager.h"
 
 #define BUTTON_0_PIN  1  // GPIO1 (ボタン0)
 
@@ -9,42 +10,15 @@ U8G2_SSD1306_128X64_NONAME_F_HW_I2C u8g2(U8G2_R0, /* reset=*/ U8X8_PIN_NONE);
 
 bool displayInitialized = false;
 
-// I2Cスキャン関数
-void scanI2C() {
-  Serial.println("\n=== I2C Scanner ===");
-  Serial.println("Scanning I2C bus...");
-  
-  byte error, address;
-  int nDevices = 0;
-
-  for (address = 1; address < 127; address++) {
-    Wire.beginTransmission(address);
-    error = Wire.endTransmission();
-
-    if (error == 0) {
-      Serial.print("I2C device found at address 0x");
-      if (address < 16) Serial.print("0");
-      Serial.print(address, HEX);
-      Serial.println(" !");
-      nDevices++;
-    }
-  }
-  
-  if (nDevices == 0) {
-    Serial.println("No I2C devices found!");
-  } else {
-    Serial.print("Found ");
-    Serial.print(nDevices);
-    Serial.println(" device(s)");
-  }
-  Serial.println("===================\n");
-}
-
 void setup() {
   Serial.begin(115200);
   delay(500);
   
-  Serial.println("\nApp started. Press button for debug info.");
+  Serial.println("\n=== ESP-NOW Sender (XIAO ESP32C6) ===");
+  Serial.println("Send comma-separated data via Serial");
+  Serial.println("Format: category,wearer_id,device_pos,data_id,sub_id,L_Vol,R_Vol,playtype");
+  Serial.println("Example: 0,0,0,1,0,100,100,0");
+  Serial.println("Press button 0 to send test data\n");
 
   // ボタンの初期化
   pinMode(BUTTON_0_PIN, INPUT_PULLUP);
@@ -52,77 +26,62 @@ void setup() {
   // I2Cの初期化（デフォルトピンを使用）
   Wire.begin();
   delay(100);
-  
-  Serial.println("I2C initialized with default pins");
 
   // U8g2ディスプレイの初期化
-  Serial.println("Initializing U8g2 display...");
   u8g2.begin();
   displayInitialized = true;
-  
-  Serial.println("Display initialized successfully");
 
-  // ディスプレイのテスト表示
+  // ディスプレイに初期メッセージを表示
   u8g2.clearBuffer();
-  u8g2.setFont(u8g2_font_ncenB14_tr);
-  u8g2.drawStr(0, 20, "hello");
-  u8g2.drawStr(0, 40, "world");
+  u8g2.setFont(u8g2_font_ncenB10_tr);
+  u8g2.drawStr(0, 15, "ESP-NOW");
+  u8g2.drawStr(0, 30, "Sender");
+  u8g2.drawStr(0, 45, "Ready");
   u8g2.sendBuffer();
+
+  // ESP-NOWの初期化
+  espnowManager::initEspNow();
   
-  Serial.println("Display: hello world");
+  Serial.println("System ready!");
 }
 
 void loop() {
+  // シリアルからデータを受信してESP-NOWで送信
+  espnowManager::sendSerialViaESPNOW();
+
   // ボタン0の状態を読み取り
-  if (digitalRead(BUTTON_0_PIN) == LOW) {
-    // ボタンが押された - デバッグ情報を表示
-    Serial.println("\n\n=== DEBUG INFO ===");
-    Serial.println("Using default I2C pins (board-specific)");
-    Serial.print("Button Pin: GPIO");
-    Serial.println(BUTTON_0_PIN);
-    Serial.print("Display initialized: ");
-    Serial.println(displayInitialized ? "YES" : "NO");
-    Serial.print("Uptime: ");
-    Serial.print(millis() / 1000);
-    Serial.println(" seconds");
+  static bool lastButtonState = HIGH;
+  bool currentButtonState = digitalRead(BUTTON_0_PIN);
+  
+  // ボタンが押された瞬間を検出
+  if (currentButtonState == LOW && lastButtonState == HIGH) {
+    Serial.println("\nButton 0 pressed - sending test data");
     
-    // I2Cスキャンを実行
-    scanI2C();
+    // テストデータを送信
+    espnowManager::sendTestData();
     
-    Serial.println("===================\n");
-    
+    // ディスプレイに送信確認を表示
     if (displayInitialized) {
-      // ディスプレイをクリアして"btn 0 pressed"を表示
       u8g2.clearBuffer();
-      u8g2.setFont(u8g2_font_ncenB14_tr);
-      u8g2.drawStr(0, 20, "btn 0");
-      u8g2.drawStr(0, 40, "pressed");
+      u8g2.setFont(u8g2_font_ncenB10_tr);
+      u8g2.drawStr(0, 15, "Test");
+      u8g2.drawStr(0, 30, "Sent!");
       u8g2.sendBuffer();
-      Serial.println("Display: btn 0 pressed");
-    }
-    
-    // デバウンス処理
-    delay(200);
-    
-    // ボタンが離されるまで待機
-    while (digitalRead(BUTTON_0_PIN) == LOW) {
-      delay(10);
-    }
-    
-    Serial.println("Button released");
-    
-    if (displayInitialized) {
+      
+      delay(500);
+      
       // 元のメッセージに戻す
       u8g2.clearBuffer();
-      u8g2.setFont(u8g2_font_ncenB14_tr);
-      u8g2.drawStr(0, 20, "hello");
-      u8g2.drawStr(0, 40, "world");
+      u8g2.setFont(u8g2_font_ncenB10_tr);
+      u8g2.drawStr(0, 15, "ESP-NOW");
+      u8g2.drawStr(0, 30, "Sender");
+      u8g2.drawStr(0, 45, "Ready");
       u8g2.sendBuffer();
-      Serial.println("Display: hello world");
     }
     
-    delay(200); // デバウンス処理
+    delay(10); // デバウンス処理
   }
   
-  delay(50);
+  lastButtonState = currentButtonState;
+  delay(1);
 }
