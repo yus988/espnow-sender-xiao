@@ -11,12 +11,16 @@ namespace espnowManager {
 #define DATA_SIZE sizeof(uint8_t[ELEMENTS_NUM])
 
 // ========== 設定値（ここで変更可能） ==========
-// テストデータ（ボタン押下時に送信される値）
-const uint8_t TEST_DATA[ELEMENTS_NUM] = {0, 99, 99, 0, 0, 100, 100, 0};
+// // テストデータ（ボタン押下時に送信される値）
+// const uint8_t TEST_DATA[ELEMENTS_NUM] = {0, 99, 99, 0, 0, 100, 100, 0};
+const uint8_t TEST_DATA[ELEMENTS_NUM] = {1, 99, 99, 13, 0, 100, 100, 0};
+
 // [category, wearer_id, device_pos, data_id, sub_id, L_Vol, R_Vol, playtype]
 
 // WiFi設定
 const int WIFI_CHANNEL = 1;  // ESP-NOWのWiFiチャネル
+const bool USE_EXTERNAL_ANTENNA = true;  // 外部アンテナを使用する場合はtrue
+const int ANTENNA_SELECT_PIN = 14;  // XIAO ESP32C6のアンテナ選択ピン（GPIO14）
 
 // ブロードキャストアドレス設定
 const uint8_t BROADCAST_ADDR[6] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
@@ -24,14 +28,13 @@ const uint8_t BROADCAST_ADDR[6] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
 
 esp_now_peer_info_t slave;
 int sendTimes = 0;
+uint8_t lastSentData[ELEMENTS_NUM] = {0};
 
-// 送信コールバック
+// 送信コールバック（最小限の処理で遅延を削減）
 void OnDataSent(const uint8_t* mac_addr, esp_now_send_status_t status) {
-  if (status == ESP_NOW_SEND_SUCCESS) {
-    Serial.println("ESP-NOW send success");
-  } else {
-    Serial.println("ESP-NOW send failed");
-  }
+  // コールバック内での処理を最小限に（遅延削減のため）
+  (void)mac_addr;
+  (void)status;
 }
 
 // 受信コールバック
@@ -51,6 +54,24 @@ void initEspNow() {
   WiFi.setSleep(false);
   WiFi.disconnect();
   esp_wifi_set_ps(WIFI_PS_NONE);  // Wi-Fiスリープ無効化
+  
+  // 外部アンテナを有効化（XIAO用変換ケーブル付ロッドアンテナ使用時）
+  // XIAO ESP32C6ではGPIO14でアンテナを選択
+  // GPIO14 = LOW: 内部アンテナ, GPIO14 = HIGH: 外部アンテナ
+  if (USE_EXTERNAL_ANTENNA) {
+    pinMode(ANTENNA_SELECT_PIN, OUTPUT);
+    digitalWrite(ANTENNA_SELECT_PIN, HIGH);  // 外部アンテナを有効化
+    Serial.println("External antenna enabled (GPIO14 = HIGH)");
+  } else {
+    pinMode(ANTENNA_SELECT_PIN, OUTPUT);
+    digitalWrite(ANTENNA_SELECT_PIN, LOW);  // 内部アンテナを有効化
+    Serial.println("Internal antenna enabled (GPIO14 = LOW)");
+  }
+  
+  // WiFi送信強度を最大に設定（安定性向上）
+  // ESP32C6ではWiFi.setTxPower()を使用（最大値は19.5dBm）
+  WiFi.setTxPower(WIFI_POWER_19_5dBm);
+  Serial.println("WiFi TX power set to maximum (19.5dBm)");
 
   if (esp_now_init() == ESP_OK) {
     Serial.println("ESPNow Init Success");
@@ -80,7 +101,7 @@ void initEspNow() {
   Serial.println("ESP-NOW initialized");
 }
 
-// シリアルからカンマ区切りデータを受信してESP-NOWで送信
+// シリアルからカンマ区切りデータを受信してESP-NOWで送信（最適化版）
 void sendSerialViaESPNOW(void) {
   static char buffer[64];
   static uint8_t data[ELEMENTS_NUM];
@@ -93,40 +114,44 @@ void sendSerialViaESPNOW(void) {
       if (bufferIndex > 0) {
         buffer[bufferIndex] = '\0';
 
-        // カンマ区切りの8個の数値を解析
+        // 高速パース処理（最適化）
         uint8_t dataIndex = 0;
         uint8_t value = 0;
+        bool parsing = true;
 
-        for (uint8_t i = 0; i <= bufferIndex; i++) {
+        for (uint8_t i = 0; i <= bufferIndex && parsing; i++) {
           if (buffer[i] == ',' || buffer[i] == '\0') {
             if (dataIndex < ELEMENTS_NUM) {
               data[dataIndex++] = value;
             }
             value = 0;
-            if (dataIndex >= ELEMENTS_NUM) break;
+            if (dataIndex >= ELEMENTS_NUM || buffer[i] == '\0') {
+              parsing = false;
+            }
           } else if (buffer[i] >= '0' && buffer[i] <= '9') {
             value = value * 10 + (buffer[i] - '0');
           }
         }
 
-        // 8個のデータが揃ったら送信
+        // 8個のデータが揃ったら即座に送信（遅延最小化）
         if (dataIndex == ELEMENTS_NUM) {
-          Serial.print("Sending: ");
-          for (int i = 0; i < ELEMENTS_NUM; i++) {
-            Serial.print(data[i]);
-            if (i < ELEMENTS_NUM - 1) Serial.print(",");
-          }
-          Serial.println();
-
+          // 送信前にデータをコピー（ディスプレイ表示用）
+          memcpy(lastSentData, data, ELEMENTS_NUM);
+          
+          // 即座にESP-NOW送信（Serial.printは送信後に実行）
           esp_err_t result = esp_now_send(slave.peer_addr, data, sizeof(data));
+          
           if (result == ESP_OK) {
             sendTimes++;
-            Serial.printf("Sent successfully (total: %d)\n", sendTimes);
+            // 送信成功後、シリアル出力（遅延に影響しない）
+            Serial.printf("Sent[%d]: %d,%d,%d,%d,%d,%d,%d,%d\n", 
+                         sendTimes, data[0], data[1], data[2], data[3], 
+                         data[4], data[5], data[6], data[7]);
           } else {
             Serial.printf("Send failed: %d\n", result);
           }
         } else {
-          Serial.printf("Invalid data format. Expected 8 values, got %d\n", dataIndex);
+          Serial.printf("Invalid format. Expected 8 values, got %d\n", dataIndex);
         }
 
         bufferIndex = 0;
@@ -139,20 +164,31 @@ void sendSerialViaESPNOW(void) {
 
 // テスト用データを送信（ボタン押下時）
 void sendTestData(void) {
-  Serial.print("Sending test data: ");
-  for (int i = 0; i < ELEMENTS_NUM; i++) {
-    Serial.print(TEST_DATA[i]);
-    if (i < ELEMENTS_NUM - 1) Serial.print(",");
-  }
-  Serial.println();
-
+  // 送信前にデータをコピー（ディスプレイ表示用）
+  memcpy(lastSentData, TEST_DATA, ELEMENTS_NUM);
+  
+  // 即座にESP-NOW送信
   esp_err_t result = esp_now_send(slave.peer_addr, TEST_DATA, sizeof(TEST_DATA));
+  
   if (result == ESP_OK) {
     sendTimes++;
-    Serial.printf("Test data sent successfully (total: %d)\n", sendTimes);
+    // 送信成功後、シリアル出力
+    Serial.printf("Test sent[%d]: %d,%d,%d,%d,%d,%d,%d,%d\n", 
+                 sendTimes, TEST_DATA[0], TEST_DATA[1], TEST_DATA[2], TEST_DATA[3],
+                 TEST_DATA[4], TEST_DATA[5], TEST_DATA[6], TEST_DATA[7]);
   } else {
-    Serial.printf("Test data send failed: %d\n", result);
+    Serial.printf("Test send failed: %d\n", result);
   }
+}
+
+// 送信回数を取得
+int getSendTimes(void) {
+  return sendTimes;
+}
+
+// 最後に送信したデータを取得
+void getLastSentData(uint8_t* data) {
+  memcpy(data, lastSentData, ELEMENTS_NUM);
 }
 
 }  // namespace espnowManager
