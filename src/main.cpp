@@ -1,10 +1,23 @@
 #include <Arduino.h>
-#include <U8g2lib.h>
 #include <Wire.h>
 #include "espnow_manager.h"
 
-#define BUTTON_0_PIN  1  // GPIO1 (ボタン0)
+#ifndef USE_DISPLAY_UPDATE
+#define USE_DISPLAY_UPDATE 1
+#endif
 
+#ifndef AUTO_TEST_DEBUG
+#define AUTO_TEST_DEBUG 0
+#endif
+
+#if USE_DISPLAY_UPDATE && !defined(REPEATER)
+#include <U8g2lib.h>
+#endif
+
+#define BUTTON_0_PIN  1  // GPIO1 (ボタン0)
+#define STATUS_LED_PIN 15  // 拡張ボードのユーザーLED（Lチカ）
+
+#if USE_DISPLAY_UPDATE && !defined(REPEATER)
 // U8g2オブジェクトの作成（SSD1306 128x64, I2C, リセットピンなし）
 U8G2_SSD1306_128X64_NONAME_F_HW_I2C u8g2(U8G2_R0, /* reset=*/ U8X8_PIN_NONE);
 
@@ -13,6 +26,16 @@ int lastDisplayedSendTimes = -1;
 uint8_t lastDisplayedData[8] = {0};
 unsigned long lastDisplayUpdate = 0;
 const unsigned long DISPLAY_UPDATE_INTERVAL = 100;  // ディスプレイ更新間隔（ms）
+
+void showReadyScreen() {
+  if (!displayInitialized) return;
+  u8g2.clearBuffer();
+  u8g2.setFont(u8g2_font_ncenB10_tr);
+  u8g2.drawStr(0, 15, "ESP-NOW");
+  u8g2.drawStr(0, 30, "Sender");
+  u8g2.drawStr(0, 45, "Ready");
+  u8g2.sendBuffer();
+}
 
 // ディスプレイに送信情報を表示（送信後に呼び出す）
 void updateDisplayAfterSend() {
@@ -60,11 +83,40 @@ void updateDisplayAfterSend() {
     lastDisplayUpdate = millis();
   }
 }
+#elif !defined(REPEATER)
+int lastDisplayedSendTimes = -1;
+unsigned long ledOffDeadline = 0;
+
+inline void showReadyScreen() {}
+
+void updateDisplayAfterSend() {
+  int currentSendTimes = espnowManager::getSendTimes();
+  if (currentSendTimes != lastDisplayedSendTimes) {
+    lastDisplayedSendTimes = currentSendTimes;
+    digitalWrite(STATUS_LED_PIN, HIGH);
+    ledOffDeadline = millis() + 50;  // 50msだけ点灯
+  }
+
+  if (ledOffDeadline != 0 && millis() >= ledOffDeadline) {
+    digitalWrite(STATUS_LED_PIN, LOW);
+    ledOffDeadline = 0;
+  }
+}
+#endif
 
 void setup() {
   Serial.begin(115200);
   delay(500);
-  
+
+#ifdef REPEATER
+  Serial.println("\n=== ESP-NOW Repeater (XIAO ESP32C6) ===");
+  Serial.println("Forwarding packets with position=99 to position=50");
+
+  espnowManager::initRepeaterMode();
+  espnowManager::initEspNow();
+
+  Serial.println("Repeater ready!");
+#else
   Serial.println("\n=== ESP-NOW Sender (XIAO ESP32C6) ===");
   Serial.println("Send comma-separated data via Serial");
   Serial.println("Format: category,wearer_id,device_pos,data_id,sub_id,L_Vol,R_Vol,playtype");
@@ -74,6 +126,7 @@ void setup() {
   // ボタンの初期化
   pinMode(BUTTON_0_PIN, INPUT_PULLUP);
 
+#if USE_DISPLAY_UPDATE
   // I2Cの初期化（デフォルトピンを使用）
   Wire.begin();
   delay(100);
@@ -82,23 +135,35 @@ void setup() {
   u8g2.begin();
   displayInitialized = true;
 
-  // ディスプレイに初期メッセージを表示
-  u8g2.clearBuffer();
-  u8g2.setFont(u8g2_font_ncenB10_tr);
-  u8g2.drawStr(0, 15, "ESP-NOW");
-  u8g2.drawStr(0, 30, "Sender");
-  u8g2.drawStr(0, 45, "Ready");
-  u8g2.sendBuffer();
+  // ディスプレイ初期画面
+  showReadyScreen();
+#else
+  pinMode(STATUS_LED_PIN, OUTPUT);
+  digitalWrite(STATUS_LED_PIN, LOW);
+#endif
 
   // ESP-NOWの初期化
   espnowManager::initEspNow();
   
   Serial.println("System ready!");
+#endif
 }
 
 void loop() {
+#ifdef REPEATER
+  delay(1);
+  return;
+#else
   // シリアルからデータを受信してESP-NOWで送信
   espnowManager::sendSerialViaESPNOW();
+
+  // テストシーケンスモードの更新
+  espnowManager::testSequenceTick();
+
+#if AUTO_TEST_DEBUG
+  // デバッグモードでの自動送信
+  espnowManager::autoTestSendTick();
+#endif
   
   // 送信後にディスプレイを更新（送信があった場合）
   updateDisplayAfterSend();
@@ -120,4 +185,5 @@ void loop() {
   
   lastButtonState = currentButtonState;
   delay(1);  // 最小遅延
+#endif
 }
